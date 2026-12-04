@@ -49,11 +49,16 @@ func EnsureRunning(ctx context.Context, runner exec.Runner, cfg config.Traefik) 
 		containerName,
 	)
 	if err == nil && strings.TrimSpace(string(out)) == "true" {
-		return nil
-	}
-
-	// Remove stopped/dead container if it exists (inspect succeeded but not running).
-	if err == nil {
+		ok, portErr := hasExpectedPort(ctx, runner, cfg.Port)
+		if portErr != nil {
+			return fmt.Errorf("checking traefik port: %w", portErr)
+		}
+		if ok {
+			return nil
+		}
+		_, _ = runner.RuntimeOutput(ctx, "rm", "-f", containerName)
+	} else if err == nil {
+		// Remove stopped/dead container if it exists (inspect succeeded but not running).
 		_, _ = runner.RuntimeOutput(ctx, "rm", "-f", containerName)
 	}
 
@@ -78,7 +83,27 @@ func EnsureRunning(ctx context.Context, runner exec.Runner, cfg config.Traefik) 
 	if _, err := runner.RuntimeSilent(ctx, runArgs...); err != nil {
 		return fmt.Errorf("starting traefik: %w", err)
 	}
+	ok, err := hasExpectedPort(ctx, runner, cfg.Port)
+	if err != nil {
+		_, _ = runner.RuntimeOutput(ctx, "rm", "-f", containerName)
+		return fmt.Errorf("checking traefik port after start: %w", err)
+	}
+	if !ok {
+		_, _ = runner.RuntimeOutput(ctx, "rm", "-f", containerName)
+		return fmt.Errorf(
+			"traefik did not publish 127.0.0.1:%d; choose an available port with traefik.port in .tug.yaml",
+			cfg.Port,
+		)
+	}
 	return nil
+}
+
+func hasExpectedPort(ctx context.Context, runner exec.Runner, port uint16) (bool, error) {
+	out, err := runner.RuntimeOutput(ctx, "port", containerName, "80/tcp")
+	if err != nil {
+		return false, nil
+	}
+	return strings.Contains(string(out), fmt.Sprintf("127.0.0.1:%d", port)), nil
 }
 
 // Stop removes the tug-traefik container and the tug network.

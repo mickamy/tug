@@ -127,7 +127,7 @@ func detectPortKind(containerPort uint16, sc config.ServiceConfig) ServiceKind {
 // Generate produces the override YAML for the given project and classified services.
 // HTTP ports get Traefik labels + tug network; TCP ports get deterministic port
 // remapping with !override to replace (not append) the original ports.
-func Generate(proj compose.Project, services []ClassifiedService) ([]byte, error) {
+func Generate(proj compose.Project, services []ClassifiedService, files ...string) ([]byte, error) {
 	root := map[string]any{
 		"services": buildServices(proj.Name, services),
 		"networks": map[string]any{
@@ -137,6 +137,10 @@ func Generate(proj compose.Project, services []ClassifiedService) ([]byte, error
 		},
 	}
 
+	if len(files) > 0 {
+		root["x-tug-files"] = files
+		root["x-tug-project"] = proj.Name
+	}
 	data, err := yaml.Marshal(root)
 	if err != nil {
 		return nil, fmt.Errorf("marshalling override: %w", err)

@@ -40,6 +40,16 @@ func run() int {
 	defer stop()
 
 	switch rest[0] {
+	case "name":
+		if len(rest) != 1 {
+			err = errors.New("name takes no arguments")
+			break
+		}
+		var e env
+		e, err = configure(ctx, flags, false)
+		if err == nil {
+			fmt.Println(e.name)
+		}
 	case "up":
 		err = handleUp(ctx, flags, rest[1:])
 	case "down":
@@ -65,6 +75,7 @@ Usage:
   tug [-f <file>] [--override <file>]... <command> [args...]
 
 Commands:
+  name     Print the project name without starting containers
   up       Start services with Traefik routing and deterministic ports
   down     Stop services
   ps       Show services with URLs and port mappings (--json for JSON output)

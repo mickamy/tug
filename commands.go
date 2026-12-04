@@ -14,13 +14,12 @@ import (
 	"github.com/mickamy/tug/internal/compose"
 	"github.com/mickamy/tug/internal/config"
 	"github.com/mickamy/tug/internal/exec"
-	"github.com/mickamy/tug/internal/merge"
 	"github.com/mickamy/tug/internal/override"
 	"github.com/mickamy/tug/internal/traefik"
 )
 
 func handleUp(ctx context.Context, flags globalFlags, args []string) error {
-	e, err := configure(flags)
+	e, err := configure(ctx, flags, false)
 	if err != nil {
 		return err
 	}
@@ -29,27 +28,9 @@ func handleUp(ctx context.Context, flags globalFlags, args []string) error {
 		return fmt.Errorf("creating %s directory: %w", tugDir, err)
 	}
 
-	// Merge base + user overrides, or clean up stale merged file.
-	base := e.sourceComposeFile
-	if len(flags.overrideFiles) > 0 {
-		files := make([]string, 0, 1+len(flags.overrideFiles))
-		files = append(files, e.sourceComposeFile)
-		files = append(files, flags.overrideFiles...)
-		merged, err := merge.Compose(ctx, e.runner, files...)
-		if err != nil {
-			return fmt.Errorf("preparing merged compose: %w", err)
-		}
-		if err := os.WriteFile(mergedPath, merged, 0o600); err != nil {
-			return fmt.Errorf("writing merged compose: %w", err)
-		}
-		base = mergedPath
-	} else {
-		_ = os.Remove(mergedPath)
-	}
-
-	proj, err := compose.Parse(base)
+	proj, err := e.project(ctx)
 	if err != nil {
-		return fmt.Errorf("parsing compose file: %w", err)
+		return err
 	}
 
 	classified, err := override.Classify(proj, e.cfg)
@@ -57,22 +38,18 @@ func handleUp(ctx context.Context, flags globalFlags, args []string) error {
 		return fmt.Errorf("classifying services: %w", err)
 	}
 
-	data, err := override.Generate(proj, classified)
+	data, err := override.Generate(proj, classified, e.files...)
 	if err != nil {
 		return fmt.Errorf("generating override: %w", err)
-	}
-
-	if err := os.WriteFile(overridePath, data, 0o600); err != nil {
-		return fmt.Errorf("writing override: %w", err)
 	}
 
 	if err := traefik.EnsureRunning(ctx, e.runner, e.cfg.Traefik); err != nil {
 		return fmt.Errorf("ensuring traefik: %w", err)
 	}
-
-	composeArgs := make([]string, 0, len(flags.passthrough)+5+len(args))
-	composeArgs = append(composeArgs, flags.passthrough...)
-	composeArgs = append(composeArgs, "-f", base, "-f", overridePath, "up")
+	if err := writeOverride(data); err != nil {
+		return err
+	}
+	composeArgs := append(e.composeArgs(true), "up")
 	composeArgs = append(composeArgs, args...)
 	if err := e.runner.Compose(ctx, composeArgs...); err != nil {
 		return fmt.Errorf("compose up: %w", err)
@@ -81,22 +58,22 @@ func handleUp(ctx context.Context, flags globalFlags, args []string) error {
 }
 
 func handleDown(ctx context.Context, flags globalFlags, args []string) error {
-	e, err := configure(flags)
+	e, err := configure(ctx, flags, true)
 	if err != nil {
 		return err
 	}
 
-	composeArgs := append([]string{}, flags.passthrough...)
-	composeArgs = append(composeArgs, runFileArgs(e.composeFile)...)
-	composeArgs = append(composeArgs, "down")
+	composeArgs := append(e.composeArgs(e.active), "down")
 	composeArgs = append(composeArgs, args...)
 	if err := e.runner.Compose(ctx, composeArgs...); err != nil {
 		return fmt.Errorf("compose down: %w", err)
 	}
 
 	// Clean up generated files so stale state doesn't leak into future runs.
-	_ = os.Remove(mergedPath)
-	_ = os.Remove(overridePath)
+	if e.active {
+		_ = os.Remove(mergedPath)
+		_ = os.Remove(overridePath)
+	}
 
 	return nil
 }
@@ -107,14 +84,18 @@ func handlePs(ctx context.Context, flags globalFlags, args []string) error {
 		return nil
 	}
 
-	e, err := configure(flags)
+	e, err := configure(ctx, flags, true)
 	if err != nil {
 		return err
 	}
+	if !e.active {
+		fmt.Fprintln(os.Stderr, "tug: not active for project", e.name)
+		return nil
+	}
 
-	proj, err := compose.Parse(e.composeFile)
+	proj, err := e.project(ctx)
 	if err != nil {
-		return fmt.Errorf("parsing compose file: %w", err)
+		return err
 	}
 
 	classified, err := override.Classify(proj, e.cfg)
@@ -122,7 +103,7 @@ func handlePs(ctx context.Context, flags globalFlags, args []string) error {
 		return fmt.Errorf("classifying services: %w", err)
 	}
 
-	statuses := containerStatuses(ctx, e.runner, flags.passthrough, e.composeFile)
+	statuses := containerStatuses(ctx, e.runner, e.composeArgs(true))
 	rows := buildPsRows(proj, classified, statuses, e.cfg.Traefik.Port)
 
 	if slices.Contains(args, "--json") {
@@ -132,14 +113,12 @@ func handlePs(ctx context.Context, flags globalFlags, args []string) error {
 }
 
 func passthrough(ctx context.Context, flags globalFlags, args []string) error {
-	e, err := configure(flags)
+	e, err := configure(ctx, flags, true)
 	if err != nil {
 		return err
 	}
 
-	composeArgs := append([]string{}, flags.passthrough...)
-	composeArgs = append(composeArgs, runFileArgs(e.composeFile)...)
-	composeArgs = append(composeArgs, args...)
+	composeArgs := append(e.composeArgs(e.active), args...)
 
 	cmd := args[0]
 	if err := e.runner.Compose(ctx, composeArgs...); err != nil {
@@ -239,9 +218,7 @@ type psEntry struct {
 
 // containerStatuses queries docker compose ps and returns a service → state map.
 // Returns nil on error (e.g. no containers running).
-func containerStatuses(ctx context.Context, runner exec.Runner, globals []string, base string) map[string]string {
-	args := append([]string{}, globals...)
-	args = append(args, runFileArgs(base)...)
+func containerStatuses(ctx context.Context, runner exec.Runner, args []string) map[string]string {
 	args = append(args, "ps", "--format", "json")
 	out, err := runner.ComposeOutput(ctx, args...)
 	if err != nil {

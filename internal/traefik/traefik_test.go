@@ -3,6 +3,7 @@ package traefik_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -48,6 +49,16 @@ func (m *mockRunner) RuntimeOutput(_ context.Context, args ...string) ([]byte, e
 func (m *mockRunner) Compose(_ context.Context, _ ...string) error { return nil }
 func (m *mockRunner) ComposeOutput(_ context.Context, _ ...string) ([]byte, error) {
 	return nil, nil
+}
+
+// withPort answers docker port with the binding EnsureRunning expects.
+func withPort(port uint16, next func([]string) ([]byte, error)) func([]string) ([]byte, error) {
+	return func(args []string) ([]byte, error) {
+		if len(args) > 0 && args[0] == "port" {
+			return fmt.Appendf(nil, "127.0.0.1:%d\n", port), nil
+		}
+		return next(args)
+	}
 }
 
 func TestEnsureNetwork_AlreadyExists(t *testing.T) {
@@ -140,12 +151,17 @@ func TestEnsureRunning_AlreadyRunning(t *testing.T) {
 	m := &mockRunner{
 		runtimeOutputFunc: func(args []string) ([]byte, error) {
 			call++
-			if call == 1 {
+			switch call {
+			case 1:
 				// EnsureNetwork: network inspect succeeds
 				return []byte("{}"), nil
+			case 2:
+				// Container inspect: running
+				return []byte("true\n"), nil
+			default:
+				// docker port: expected binding exists
+				return []byte("80/tcp -> 127.0.0.1:80\n"), nil
 			}
-			// Container inspect: running
-			return []byte("true\n"), nil
 		},
 	}
 
@@ -155,6 +171,52 @@ func TestEnsureRunning_AlreadyRunning(t *testing.T) {
 	if len(m.runtimeCalls) != 0 {
 		t.Errorf("expected no Runtime calls, got %d: %v", len(m.runtimeCalls), m.runtimeCalls)
 	}
+	if len(m.runtimeSilentCalls) != 0 {
+		t.Errorf("expected no RuntimeSilent calls, got %d: %v", len(m.runtimeSilentCalls), m.runtimeSilentCalls)
+	}
+}
+
+func TestEnsureRunning_RunningWithoutPort_Recreates(t *testing.T) {
+	t.Parallel()
+
+	ports := 0
+	m := &mockRunner{
+		runtimeOutputFunc: func(args []string) ([]byte, error) {
+			switch args[0] {
+			case "network":
+				return []byte("{}"), nil
+			case "inspect":
+				return []byte("true\n"), nil
+			case "port":
+				ports++
+				if ports == 1 {
+					return []byte{}, nil
+				}
+				return []byte("127.0.0.1:80\n"), nil
+			default:
+				return []byte("tug-traefik\n"), nil
+			}
+		},
+	}
+
+	if err := traefik.EnsureRunning(t.Context(), m, config.Traefik{Port: 80}); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(m.runtimeOutputCalls) != 5 {
+		t.Fatalf("expected 5 RuntimeOutput calls, got %d: %v", len(m.runtimeOutputCalls), m.runtimeOutputCalls)
+	}
+	if m.runtimeOutputCalls[3][0] != "rm" {
+		t.Errorf("expected 'rm' as 4th RuntimeOutput call, got %q", m.runtimeOutputCalls[3][0])
+	}
+	if got := m.runtimeOutputCalls[4]; len(got) < 3 || got[0] != "port" || got[2] != "80/tcp" {
+		t.Errorf("expected post-start port check, got %q", got)
+	}
+	if len(m.runtimeSilentCalls) != 1 {
+		t.Fatalf("expected 1 RuntimeSilent call, got %d: %v", len(m.runtimeSilentCalls), m.runtimeSilentCalls)
+	}
+	if m.runtimeSilentCalls[0][0] != "run" {
+		t.Errorf("expected 'run' as RuntimeSilent call, got %q", m.runtimeSilentCalls[0][0])
+	}
 }
 
 func TestEnsureRunning_ContainerNotExist_Starts(t *testing.T) {
@@ -162,7 +224,7 @@ func TestEnsureRunning_ContainerNotExist_Starts(t *testing.T) {
 
 	call := 0
 	m := &mockRunner{
-		runtimeOutputFunc: func(args []string) ([]byte, error) {
+		runtimeOutputFunc: withPort(80, func(args []string) ([]byte, error) {
 			call++
 			switch call {
 			case 1:
@@ -172,7 +234,7 @@ func TestEnsureRunning_ContainerNotExist_Starts(t *testing.T) {
 				// Container inspect: not found
 				return nil, errors.New("no such container")
 			}
-		},
+		}),
 	}
 
 	if err := traefik.EnsureRunning(t.Context(), m, config.Traefik{Port: 80}); err != nil {
@@ -192,7 +254,7 @@ func TestEnsureRunning_StoppedContainer_RemovesAndStarts(t *testing.T) {
 
 	call := 0
 	m := &mockRunner{
-		runtimeOutputFunc: func(args []string) ([]byte, error) {
+		runtimeOutputFunc: withPort(80, func(args []string) ([]byte, error) {
 			call++
 			switch call {
 			case 1:
@@ -202,18 +264,21 @@ func TestEnsureRunning_StoppedContainer_RemovesAndStarts(t *testing.T) {
 				// Container inspect: exists but stopped
 				return []byte("false\n"), nil
 			}
-		},
+		}),
 	}
 
 	if err := traefik.EnsureRunning(t.Context(), m, config.Traefik{Port: 80}); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	// "rm" via RuntimeOutput, "run" via RuntimeSilent
-	if len(m.runtimeOutputCalls) != 3 {
-		t.Fatalf("expected 3 RuntimeOutput calls, got %d: %v", len(m.runtimeOutputCalls), m.runtimeOutputCalls)
+	// network inspect, container inspect, rm, then the post-start port check.
+	if len(m.runtimeOutputCalls) != 4 {
+		t.Fatalf("expected 4 RuntimeOutput calls, got %d: %v", len(m.runtimeOutputCalls), m.runtimeOutputCalls)
 	}
 	if m.runtimeOutputCalls[2][0] != "rm" {
 		t.Errorf("expected 'rm' as 3rd RuntimeOutput call, got %q", m.runtimeOutputCalls[2][0])
+	}
+	if m.runtimeOutputCalls[3][0] != "port" {
+		t.Errorf("expected 'port' as 4th RuntimeOutput call, got %q", m.runtimeOutputCalls[3][0])
 	}
 	if len(m.runtimeSilentCalls) != 1 {
 		t.Fatalf("expected 1 RuntimeSilent call, got %d: %v", len(m.runtimeSilentCalls), m.runtimeSilentCalls)
@@ -254,13 +319,13 @@ func TestEnsureRunning_CustomPort(t *testing.T) {
 
 	call := 0
 	m := &mockRunner{
-		runtimeOutputFunc: func(_ []string) ([]byte, error) {
+		runtimeOutputFunc: withPort(8080, func(_ []string) ([]byte, error) {
 			call++
 			if call == 1 {
 				return []byte("{}"), nil
 			}
 			return nil, errors.New("no such container")
-		},
+		}),
 	}
 
 	if err := traefik.EnsureRunning(t.Context(), m, config.Traefik{Port: 8080}); err != nil {
@@ -280,13 +345,13 @@ func TestEnsureRunning_DashboardEnabled(t *testing.T) {
 
 	call := 0
 	m := &mockRunner{
-		runtimeOutputFunc: func(_ []string) ([]byte, error) {
+		runtimeOutputFunc: withPort(80, func(_ []string) ([]byte, error) {
 			call++
 			if call == 1 {
 				return []byte("{}"), nil
 			}
 			return nil, errors.New("no such container")
-		},
+		}),
 	}
 
 	if err := traefik.EnsureRunning(t.Context(), m, config.Traefik{Port: 80, Dashboard: true}); err != nil {
@@ -306,13 +371,13 @@ func TestEnsureRunning_DashboardDisabled(t *testing.T) {
 
 	call := 0
 	m := &mockRunner{
-		runtimeOutputFunc: func(_ []string) ([]byte, error) {
+		runtimeOutputFunc: withPort(80, func(_ []string) ([]byte, error) {
 			call++
 			if call == 1 {
 				return []byte("{}"), nil
 			}
 			return nil, errors.New("no such container")
-		},
+		}),
 	}
 
 	if err := traefik.EnsureRunning(t.Context(), m, config.Traefik{Port: 80, Dashboard: false}); err != nil {
@@ -324,6 +389,37 @@ func TestEnsureRunning_DashboardDisabled(t *testing.T) {
 	args := strings.Join(m.runtimeSilentCalls[0], " ")
 	if strings.Contains(args, "--api.insecure") {
 		t.Errorf("expected no '--api.insecure' in args, got %q", args)
+	}
+}
+
+func TestEnsureRunning_PortUnpublished_RemovesAndErrors(t *testing.T) {
+	t.Parallel()
+
+	m := &mockRunner{
+		runtimeOutputFunc: func(args []string) ([]byte, error) {
+			switch args[0] {
+			case "network":
+				return []byte("{}"), nil
+			case "inspect":
+				return nil, errors.New("no such container")
+			case "port":
+				return []byte("0.0.0.0:80\n"), nil
+			default:
+				return []byte("tug-traefik\n"), nil
+			}
+		},
+	}
+
+	err := traefik.EnsureRunning(t.Context(), m, config.Traefik{Port: 80})
+	if err == nil || !strings.Contains(err.Error(), "traefik did not publish 127.0.0.1:80") {
+		t.Fatalf("expected unpublished port error, got %v", err)
+	}
+	if len(m.runtimeSilentCalls) != 1 || m.runtimeSilentCalls[0][0] != "run" {
+		t.Fatalf("expected container start, got %v", m.runtimeSilentCalls)
+	}
+	last := m.runtimeOutputCalls[len(m.runtimeOutputCalls)-1]
+	if last[0] != "rm" {
+		t.Errorf("expected container removal, got %q", last)
 	}
 }
 

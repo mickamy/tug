@@ -10,8 +10,8 @@ import (
 // Compose runs `docker compose config` over the given files and returns
 // the fully resolved, merged YAML. The files are applied in order, so
 // later files override earlier ones.
-func Compose(ctx context.Context, runner exec.Runner, files ...string) ([]byte, error) {
-	args := make([]string, 0, 2*len(files)+1)
+func Compose(ctx context.Context, runner exec.Runner, globals []string, files ...string) ([]byte, error) {
+	args := append([]string{}, globals...)
 	for _, f := range files {
 		args = append(args, "-f", f)
 	}
