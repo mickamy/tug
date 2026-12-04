@@ -74,6 +74,7 @@ make install
 ## Usage
 
 ```bash
+tug name                  # print the final Compose project name before starting anything
 tug up                    # start services with auto-routing
 tug down                  # stop services and clean up
 tug ps                    # show URLs and port mappings
@@ -82,6 +83,38 @@ tug prune                 # stop Traefik and remove tug network
 tug logs -f api           # passthrough to docker compose
 tug exec db psql          # passthrough to docker compose
 ```
+
+### Project names and worktrees
+
+Use `tug name` with the same global options as `tug up`. It works without Docker.
+An explicit `-p` / `--project-name` takes priority over `COMPOSE_PROJECT_NAME`
+(including Compose's project `.env` or `--env-file`). Either sets the final name.
+
+Otherwise the last top-level `name:` in the selected Compose files sets the base.
+Without one, tug combines the main Git checkout's directory name with the path
+from the current worktree root to the Compose project directory. Outside Git,
+tug uses the project directory's name. `--project-directory` overrides that directory.
+A linked worktree appends eight hexadecimal digits derived from its Git administrative
+directory name. The ID stays the same across commits, branch switches and detached HEAD.
+
+| Compose file | Main checkout | Linked worktree (example) |
+| --- | --- | --- |
+| `shop/mcp/compose.yml` | `shop-mcp` | `shop-mcp-63f19f61` |
+| Same file with `name: storefront` | `storefront` | `storefront-63f19f61` |
+
+Compose exposes the final name for interpolation. With the default Traefik port,
+the following passes the browser-facing URL to the application:
+
+```yaml
+services:
+  web:
+    image: nginx:alpine
+    environment:
+      APP_BASE_URL: "http://web.${COMPOSE_PROJECT_NAME}.localhost"
+```
+
+Run `tug config` to inspect the expanded value before startup. An existing stack
+created under an older name can still be addressed with `tug -p <old-name> …`.
 
 ### Flags
 

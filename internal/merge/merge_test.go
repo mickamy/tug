@@ -30,12 +30,12 @@ func TestCompose(t *testing.T) {
 	body := []byte("name: myapp\nservices: {}\n")
 	m := &mockRunner{composeOutputData: body}
 
-	out, err := merge.Compose(t.Context(), m, "compose.yaml", "override.yaml")
+	out, err := merge.Compose(t.Context(), m, []string{"-p", "custom"}, "compose.yaml", "override.yaml")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
-	want := []string{"-f", "compose.yaml", "-f", "override.yaml", "config"}
+	want := []string{"-p", "custom", "-f", "compose.yaml", "-f", "override.yaml", "config"}
 	if !slices.Equal(m.composeOutputArgs, want) {
 		t.Errorf("args: got %v, want %v", m.composeOutputArgs, want)
 	}
@@ -49,7 +49,7 @@ func TestCompose_Error(t *testing.T) {
 
 	m := &mockRunner{composeOutputErr: errors.New("config failed")}
 
-	_, err := merge.Compose(t.Context(), m)
+	_, err := merge.Compose(t.Context(), m, nil)
 	if err == nil {
 		t.Fatal("expected error, got nil")
 	}

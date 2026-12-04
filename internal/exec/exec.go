@@ -56,9 +56,9 @@ func (r *runner) RuntimeOutput(ctx context.Context, args ...string) ([]byte, err
 	return r.output(ctx, r.cfg.Command.Runtime, args)
 }
 
-// ComposeOutput runs a compose command and returns its combined output.
+// ComposeOutput keeps diagnostics out of machine-readable config and ps output.
 func (r *runner) ComposeOutput(ctx context.Context, args ...string) ([]byte, error) {
-	return r.output(ctx, r.cfg.Command.Compose, args)
+	return r.silent(ctx, r.cfg.Command.Compose, args)
 }
 
 func buildArgs(command string) (string, []string, error) {

@@ -11,6 +11,9 @@ import (
 type globalFlags struct {
 	composeFile   string
 	overrideFiles []string
+	projectName   string
+	projectDir    string
+	envFiles      []string
 	// passthrough holds global flags tug doesn't define (e.g. --profile,
 	// --project-name), forwarded to compose ahead of the subcommand.
 	passthrough []string
@@ -73,7 +76,14 @@ func parseArgs(argv []string) (globalFlags, bool, []string, error) {
 		case "h", "help":
 			return flags, showVersion, nil, errHelp
 		default:
-			if hasValue || !composeGlobalValueFlags[name] {
+			// Compose also accepts the attached short form (-pNAME).
+			if strings.HasPrefix(arg, "-p") && !strings.HasPrefix(arg, "--") && len(arg) > 2 && !hasValue {
+				flags.projectName = arg[2:]
+				flags.passthrough = append(flags.passthrough, arg)
+				i++
+				continue
+			}
+			if !composeGlobalValueFlags[name] {
 				flags.passthrough = append(flags.passthrough, arg)
 				i++
 				continue
@@ -82,7 +92,15 @@ func parseArgs(argv []string) (globalFlags, bool, []string, error) {
 			if err != nil {
 				return flags, showVersion, nil, err
 			}
-			flags.passthrough = append(flags.passthrough, arg, v)
+			switch name {
+			case "p", "project-name":
+				flags.projectName = v
+			case "project-directory":
+				flags.projectDir = v
+			case "env-file":
+				flags.envFiles = append(flags.envFiles, v)
+			}
+			flags.passthrough = append(flags.passthrough, argv[i:next]...)
 			i = next
 		}
 	}
