@@ -87,10 +87,11 @@ tug exec db psql          # passthrough to docker compose
 ### Project names and worktrees
 
 Use `tug name` with the same global options as `tug up`. It works without Docker.
-An explicit `-p` / `--project-name` takes priority over `COMPOSE_PROJECT_NAME`
-(including Compose's project `.env` or `--env-file`). Either sets the final name.
+Use `-p` / `--project-name` to set the final name explicitly.
 
 Otherwise the last top-level `name:` in the selected Compose files sets the base.
+It supports Compose variable interpolation, for example `name: ${APP_NAME:-shop}`.
+Setting `COMPOSE_PROJECT_NAME` in the shell or an env file alone does not override tug's name.
 Without one, tug combines the main Git checkout's directory name with the path
 from the current worktree root to the Compose project directory. Outside Git,
 tug uses the project directory's name. `--project-directory` overrides that directory.

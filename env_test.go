@@ -41,12 +41,13 @@ func checkName(t *testing.T, want string, args ...string) {
 }
 
 func TestProjectNameOutsideGit(t *testing.T) {
-	t.Setenv("COMPOSE_PROJECT_NAME", "")
+	t.Setenv("COMPOSE_PROJECT_NAME", "unrelated")
 	dir := filepath.Join(t.TempDir(), "My.App")
 	writeFixture(t, filepath.Join(dir, "compose.yml"), "services: {}")
 	t.Chdir(dir)
 	t.Setenv("PATH", t.TempDir()) // name needs neither Git nor Docker
 	checkName(t, "myapp")
+	checkName(t, "myapp", "--env-file", "unused.env")
 	writeFixture(t, "other_project/compose.yaml", "services: {}")
 	checkName(t, "other_project", "--project-directory", "other_project")
 
@@ -110,21 +111,25 @@ func TestWorktreeNamesAndPrecedence(t *testing.T) {
 	}
 	git(linked, "checkout", "-qb", "renamed-branch")
 	checkName(t, "shop"+suffix)
-	writeFixture(t, "mcp/.env", "APP=from\nCOMPOSE_PROJECT_NAME=\"\u0024{APP}-dotenv\"\n")
-	checkName(t, "from-dotenv", "-f", "mcp/compose.yml", "--override", "override.yml")
-	writeFixture(t, "one.env", "PREFIX=chosen\nCOMPOSE_PROJECT_NAME=first\n")
-	writeFixture(t, "two.env", "COMPOSE_PROJECT_NAME=\u0024{PREFIX}-last\n")
-	checkName(t, "chosen-last", "--env-file", "one.env", "--env-file=two.env")
-	writeFixture(t, "named.yml", "name: \u0024{PREFIX:-fallback}-app\nservices: {}")
+	writeFixture(t, "mcp/.env", "TUG_TEST_PREFIX=from-dotenv\nCOMPOSE_PROJECT_NAME=ignored\n")
+	checkName(t, "shop-mcp"+suffix, "-f", "mcp/compose.yml")
+	checkName(t, "storefront"+suffix, "-f", "mcp/compose.yml", "--override", "override.yml")
+	writeFixture(t, "one.env", "TUG_TEST_PREFIX=first\nCOMPOSE_PROJECT_NAME=ignored\n")
+	writeFixture(t, "two.env", "TUG_TEST_PREFIX=last\nCOMPOSE_PROJECT_NAME=also-ignored\n")
+	writeFixture(t, "named.yml", "name: ${TUG_TEST_PREFIX:-fallback}-app\nservices: {}")
 	checkName(t, "fallback-app"+suffix, "--override", "named.yml")
+	checkName(t, "from-dotenv-app"+suffix, "-f", "mcp/compose.yml", "--override", "named.yml")
+	checkName(t, "last-app"+suffix, "--env-file", "one.env", "--env-file=two.env", "--override", "named.yml")
 	t.Setenv("COMPOSE_PROJECT_NAME", "shell-name")
-	checkName(t, "shell-name", "--env-file", "two.env", "--override", "named.yml")
+	checkName(t, "shop"+suffix)
+	checkName(t, "storefront"+suffix, "--env-file", "two.env", "--override", "override.yml")
 	checkName(t, "cli", "-pold", "--project-name=cli", "--env-file", "two.env")
 }
 
 func TestRememberedComposeInputs(t *testing.T) {
-	t.Setenv("COMPOSE_PROJECT_NAME", "custom")
 	t.Chdir(t.TempDir())
+	writeFixture(t, "base.yml", "services: {}")
+	writeFixture(t, "dev.yml", "name: custom\nservices: {}")
 	writeFixture(t, overridePath, "x-tug-files: [base.yml, dev.yml]\nx-tug-project: custom\nservices: {}")
 	var flags globalFlags
 	e, err := configure(t.Context(), flags, true)
@@ -135,7 +140,7 @@ func TestRememberedComposeInputs(t *testing.T) {
 	if got := e.composeArgs(e.active); !slices.Equal(got, want) {
 		t.Fatalf("got %v, want %v", got, want)
 	}
-	t.Setenv("COMPOSE_PROJECT_NAME", "other")
+	writeFixture(t, "dev.yml", "name: other\nservices: {}")
 	e, err = configure(t.Context(), flags, true)
 	if err != nil || e.active {
 		t.Fatalf("another project's override should be inactive: %v, %v", e.active, err)

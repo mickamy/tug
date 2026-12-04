@@ -22,21 +22,11 @@ func projectName(ctx context.Context, flags globalFlags, files []string) (string
 	if flags.projectName != "" {
 		return explicitName(flags.projectName)
 	}
-	if name := os.Getenv("COMPOSE_PROJECT_NAME"); name != "" {
-		return explicitName(name)
-	}
 	dir := flags.projectDir
 	if dir == "" {
 		dir = filepath.Dir(files[0])
 	}
-	env, err := projectEnvironment(dir, flags.envFiles)
-	if err != nil {
-		return "", err
-	}
-	if name := env["COMPOSE_PROJECT_NAME"]; name != "" {
-		return explicitName(name)
-	}
-	name, err := composeName(files, env)
+	name, err := composeName(files, dir, flags.envFiles)
 	if err != nil {
 		return "", err
 	}
@@ -98,7 +88,7 @@ func projectEnvironment(dir string, files []string) (map[string]string, error) {
 }
 
 // Read only the top-level name; tug name needs no running engine or service configuration.
-func composeName(files []string, env map[string]string) (string, error) {
+func composeName(files []string, dir string, envFiles []string) (string, error) {
 	var name string
 	for _, path := range files {
 		data, err := os.ReadFile(path) //nolint:gosec // path selected by the user
@@ -121,6 +111,13 @@ func composeName(files []string, env map[string]string) (string, error) {
 				name = header.Name
 			}
 		}
+	}
+	if !strings.Contains(name, "$") {
+		return normalizeProjectName(name), nil
+	}
+	env, err := projectEnvironment(dir, envFiles)
+	if err != nil {
+		return "", err
 	}
 	expanded, err := template.Substitute(name, func(key string) (string, bool) {
 		value, ok := env[key]
